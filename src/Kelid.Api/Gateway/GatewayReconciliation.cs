@@ -58,12 +58,13 @@ internal static class GatewayReconciliation
             request.InputTokens is >= 0 && request.OutputTokens is >= 0;
         var imageUsage = request.GeneratedImages is > 0 && request.InputCharacters is null && noTokens;
         var speechUsage = request.InputCharacters is > 0 && request.GeneratedImages is null && noTokens;
-        if (!release && (request.Action != "settle" || !(tokenUsage || imageUsage || speechUsage)))
-            return Results.BadRequest(new { Detail = "Choose release, or settle with token counts, a positive image count, or the speech input character count." });
+        var flatUsage = request.ConfirmedRequest && noTokens && request.GeneratedImages is null && request.InputCharacters is null;
+        if (!release && (request.Action != "settle" || !(request.ConfirmedRequest ? flatUsage : tokenUsage || imageUsage || speechUsage)))
+            return Results.BadRequest(new { Detail = "Choose release, or settle with usage counts or a confirmed flat-rate request." });
 
         return await usage.ReconcileAsync(id, Subject(user), release, release ? null : request.InputTokens,
             release ? null : request.OutputTokens, release ? null : request.GeneratedImages,
-            release ? null : request.InputCharacters, token)
+            release ? null : request.InputCharacters, !release && flatUsage, token)
             ? Results.NoContent()
             : Results.Conflict(new { Detail = "There is no reviewable hold at this amount." });
     }
@@ -72,5 +73,6 @@ internal static class GatewayReconciliation
     private static IResult InvalidPage() =>
         Results.BadRequest(new { Detail = "Offset must be nonnegative and limit must be between 1 and 100." });
     private static string Subject(ClaimsPrincipal user) => user.FindFirstValue("sub")!;
-    private sealed record ReconcileRequest(string? Action, long? InputTokens, long? OutputTokens, int? GeneratedImages, int? InputCharacters);
+    private sealed record ReconcileRequest(
+        string? Action, long? InputTokens, long? OutputTokens, int? GeneratedImages, int? InputCharacters, bool ConfirmedRequest);
 }

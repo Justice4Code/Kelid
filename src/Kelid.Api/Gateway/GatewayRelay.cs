@@ -56,6 +56,7 @@ internal sealed class GatewayRelay(
                 GatewayOperation.Embeddings => "/api/v1/embeddings",
                 GatewayOperation.Images => "/api/v1/images",
                 GatewayOperation.Speech => "/api/v1/audio/speech",
+                GatewayOperation.Rerank => "/api/v1/rerank",
                 _ => "/api/v1/chat/completions"
             });
             outgoing.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
@@ -161,9 +162,12 @@ internal sealed class GatewayRelay(
         }
         if (!await SettleAsync(request, completion))
         {
-            await WriteErrorAsync(context, request.Operation == GatewayOperation.Images
-                ? new GatewayError(502, "The model provider did not return verifiable images. The wallet hold is awaiting review.", "image_result_unavailable")
-                : MissingUsage, clientToken);
+            await WriteErrorAsync(context, request.Operation switch
+            {
+                GatewayOperation.Images => new(502, "The model provider did not return verifiable images. The wallet hold is awaiting review.", "image_result_unavailable"),
+                GatewayOperation.Rerank => new(502, "The model provider did not return verifiable rankings. The wallet hold is awaiting review.", "rerank_result_unavailable"),
+                _ => MissingUsage
+            }, clientToken);
             return;
         }
 
@@ -298,6 +302,11 @@ internal sealed class GatewayRelay(
         {
             completion.Usage = new(Count(usage?["prompt_tokens"]), Count(usage?["completion_tokens"]),
                 cost, ImageGeneration.CountCompleted(payload, request));
+        }
+        else if (request.Operation == GatewayOperation.Rerank)
+        {
+            if (Reranking.HasResults(payload, request))
+                completion.Usage = new(Count(usage?["total_tokens"]), null, cost);
         }
         else if (usage is not null)
         {

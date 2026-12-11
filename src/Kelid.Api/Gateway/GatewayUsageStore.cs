@@ -12,8 +12,8 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
             api_key_id uuid NOT NULL REFERENCES kelid_api_keys(id),
             billing_subject text NOT NULL REFERENCES kelid_accounts(subject),
             model_id text NOT NULL,
-            operation text NOT NULL CONSTRAINT kelid_model_requests_operation_v3_check
-                CHECK (operation IN ('chat', 'embeddings', 'image_generation', 'speech')),
+            operation text NOT NULL CONSTRAINT kelid_model_requests_operation_v4_check
+                CHECK (operation IN ('chat', 'embeddings', 'image_generation', 'speech', 'rerank')),
             state text NOT NULL CHECK (state IN ('reserved', 'settled', 'released', 'review')),
             reserved_usd numeric NOT NULL CHECK (reserved_usd >= 0),
             charged_usd numeric CHECK (charged_usd >= 0 AND charged_usd <= reserved_usd),
@@ -43,12 +43,13 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
         BEGIN
             IF NOT EXISTS (
                 SELECT 1 FROM pg_constraint WHERE conrelid = 'kelid_model_requests'::regclass
-                    AND conname = 'kelid_model_requests_operation_v3_check'
+                    AND conname = 'kelid_model_requests_operation_v4_check'
             ) THEN
                 ALTER TABLE kelid_model_requests DROP CONSTRAINT IF EXISTS kelid_model_requests_operation_check;
                 ALTER TABLE kelid_model_requests DROP CONSTRAINT IF EXISTS kelid_model_requests_operation_v2_check;
-                ALTER TABLE kelid_model_requests ADD CONSTRAINT kelid_model_requests_operation_v3_check
-                    CHECK (operation IN ('chat', 'embeddings', 'image_generation', 'speech'));
+                ALTER TABLE kelid_model_requests DROP CONSTRAINT IF EXISTS kelid_model_requests_operation_v3_check;
+                ALTER TABLE kelid_model_requests ADD CONSTRAINT kelid_model_requests_operation_v4_check
+                    CHECK (operation IN ('chat', 'embeddings', 'image_generation', 'speech', 'rerank'));
             END IF;
         END;
         $migration$;
@@ -94,6 +95,7 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
             GatewayOperation.Embeddings => "embeddings",
             GatewayOperation.Images => "image_generation",
             GatewayOperation.Speech => "speech",
+            GatewayOperation.Rerank => "rerank",
             _ => "chat"
         });
         command.Parameters.AddWithValue("format", request.Operation == GatewayOperation.Messages ? "anthropic" : "openai");
@@ -168,7 +170,7 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
     }
 
     public async Task<bool> ReconcileAsync(
-        Guid id, string operatorSubject, bool release, long? inputTokens, long? outputTokens, int? images, int? characters,
+        Guid id, string operatorSubject, bool release, long? inputTokens, long? outputTokens, int? images, int? characters, bool confirmedRequest,
         CancellationToken token)
     {
         await using var connection = await database.OpenAsync(token);
@@ -177,6 +179,7 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
                 SELECT id, CASE operation
                     WHEN 'image_generation' THEN @images * image_unit_usd
                     WHEN 'speech' THEN reserved_usd
+                    WHEN 'rerank' THEN reserved_usd
                     ELSE ROUND(@input / 1000000::numeric * input_usd_per_million +
                         @output / 1000000::numeric * output_usd_per_million, 8)
                     END AS actual
@@ -194,6 +197,7 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
                     CASE r.operation
                         WHEN 'image_generation' THEN @images <= r.requested_images
                         WHEN 'speech' THEN @characters = r.input_characters
+                        WHEN 'rerank' THEN @confirmedRequest
                         ELSE @input IS NOT NULL AND @output IS NOT NULL
                     END
                 )));
@@ -208,6 +212,7 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
         command.Parameters.AddWithValue("output", NpgsqlDbType.Bigint, (object?)outputTokens ?? DBNull.Value);
         command.Parameters.AddWithValue("images", NpgsqlDbType.Integer, (object?)images ?? DBNull.Value);
         command.Parameters.AddWithValue("characters", NpgsqlDbType.Integer, (object?)characters ?? DBNull.Value);
+        command.Parameters.AddWithValue("confirmedRequest", confirmedRequest);
         return await command.ExecuteNonQueryAsync(token) == 1;
     }
 }

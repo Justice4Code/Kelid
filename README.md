@@ -245,6 +245,20 @@ count and rate. If the audio cannot be verified, the wallet hold goes to
 review. After confirming the generation, an operator can settle with
 `{ "action": "settle", "inputCharacters": 123 }`, using the count on the hold.
 
+## Rerank search results
+
+Send `POST /v1/rerank` with a Kelid API key, a catalog `model` ID, a
+`query`, and up to 32 text `documents`. Keep the query within 2,048
+characters and the combined text within 16,000. Use `top_n` to limit the
+results. Each entry contains the original document index and relevance score.
+
+Enable the route with the `Reranking` capability, an OpenRouter model ID,
+and a flat `Request` rate that covers the allowed input size. Kelid reserves
+the rate before routing and charges it after validating the ranking.
+Operators can settle a confirmed rerank hold with
+`{ "action": "settle", "confirmedRequest": true }`. See the
+[OpenRouter rerank API](https://openrouter.ai/docs/api/api-reference/rerank/submit-a-rerank-request).
+
 ## Review checkout operations
 
 The Angular header also shows **Checkout operations** for signed-in users

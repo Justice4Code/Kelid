@@ -135,6 +135,7 @@ internal sealed class CatalogOptionsValidator : IValidateOptions<CatalogOptions>
     {
         var chat = model.Capabilities.Contains(ModelCapability.Text);
         var embeddings = model.Capabilities.Contains(ModelCapability.Embeddings);
+        var rerank = model.Capabilities.Contains(ModelCapability.Reranking);
         var image = upstream.ImageGeneration;
         var speech = upstream.Speech;
         var validImage = image is null || (model.Capabilities.Contains(ModelCapability.Image) &&
@@ -152,7 +153,8 @@ internal sealed class CatalogOptionsValidator : IValidateOptions<CatalogOptions>
             provider.Length > 0 && modelId.Length > 0 &&
             upstream.ModelId.All(character => char.IsAsciiLetterOrDigit(character) || character is '/' or '-' or '_' or '.' or ':') &&
             !upstream.ModelId.Equals("openrouter/auto", StringComparison.OrdinalIgnoreCase) &&
-            (chat || embeddings || image is not null || speech is not null) && validImage && validSpeech &&
+            (chat || embeddings || rerank || image is not null || speech is not null) && validImage && validSpeech &&
+            (!rerank || billingUnits.Contains(BillingUnit.Request)) &&
             (!(chat || embeddings) || upstream.MaxInputTokens > 0 && billingUnits.Contains(BillingUnit.MillionInputTokens)) &&
             (!chat || upstream.MaxOutputTokens > 0 && billingUnits.Contains(BillingUnit.MillionOutputTokens));
     }
