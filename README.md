@@ -224,6 +224,27 @@ for the completed images returned by the
 For image holds in the review queue, an operator can settle with
 `{ "action": "settle", "generatedImages": 1 }`.
 
+## Generate speech
+
+Send `POST /v1/audio/speech` with a Kelid API key, the catalog `model` ID,
+plain-text `input`, and a configured `voice`. Use `response_format` to
+choose an available format. Kelid returns the audio bytes after settling
+the wallet charge.
+
+Enable the route for a text-to-speech model that OpenRouter bills per input
+character. Add the `Speech` capability, a `MillionInputCharacters` rate, and
+an `OpenRouter:Speech` section with the approved upstream `Voices`.
+`MaxInputCharacters` defaults to 4,096. `Formats` accepts `mp3`, `wav`, and
+`pcm` as supported by the model. The first configured format is the default.
+Omit `Formats` to use MP3. See the [OpenRouter speech guide](https://openrouter.ai/docs/guides/overview/multimodal/tts)
+for model voices and codecs.
+
+Kelid counts Unicode code points in the submitted text and reserves the
+resulting retail charge before sending the request. The ledger records the
+count and rate. If the audio cannot be verified, the wallet hold goes to
+review. After confirming the generation, an operator can settle with
+`{ "action": "settle", "inputCharacters": 123 }`, using the count on the hold.
+
 ## Review checkout operations
 
 The Angular header also shows **Checkout operations** for signed-in users

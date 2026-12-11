@@ -57,6 +57,7 @@ export const catalogCopy: Record<CatalogLanguage, CatalogCopy> = {
     },
     units: {
       millionInputTokens: 'Million input tokens',
+      millionInputCharacters: 'Million input characters',
       millionOutputTokens: 'Million output tokens',
       image: 'Image',
       audioSecond: 'Second of audio',
@@ -88,6 +89,7 @@ export const catalogCopy: Record<CatalogLanguage, CatalogCopy> = {
     },
     units: {
       millionInputTokens: 'میلیون توکن ورودی',
+      millionInputCharacters: 'میلیون نویسهٔ ورودی',
       millionOutputTokens: 'میلیون توکن خروجی',
       image: 'تصویر',
       audioSecond: 'ثانیهٔ صوت',

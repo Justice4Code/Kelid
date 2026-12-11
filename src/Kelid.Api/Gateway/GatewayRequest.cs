@@ -10,7 +10,7 @@ internal sealed class GatewayCatalog(IOptions<CatalogOptions> options)
         .Where(model => model.Published && model.OpenRouter is not null)
         .Select(model => new GatewayModel(model.Id, model.OpenRouter!, model.Capabilities,
             Rate(model, BillingUnit.MillionInputTokens), Rate(model, BillingUnit.MillionOutputTokens),
-            Rate(model, BillingUnit.Image)));
+            Rate(model, BillingUnit.Image), Rate(model, BillingUnit.MillionInputCharacters)));
 
     public GatewayModel? Find(string id) => Models.FirstOrDefault(model => model.Id.Equals(id, StringComparison.Ordinal));
 
@@ -21,13 +21,13 @@ internal sealed class GatewayCatalog(IOptions<CatalogOptions> options)
 
 internal sealed record GatewayModel(
     string Id, OpenRouterModelOptions Upstream, ModelCapability[] Capabilities,
-    decimal InputUsdPerMillion, decimal OutputUsdPerMillion, decimal ImageUsd);
+    decimal InputUsdPerMillion, decimal OutputUsdPerMillion, decimal ImageUsd, decimal SpeechUsdPerMillion);
 
-internal enum GatewayOperation { Chat, Embeddings, Messages, Images }
+internal enum GatewayOperation { Chat, Embeddings, Messages, Images, Speech }
 
 internal sealed record GatewayRequest(
     GatewayModel Model, GatewayOperation Operation, JsonObject Body, bool Stream, bool IncludeUsage,
-    long InputLimit, int OutputLimit, int ImageLimit = 0)
+    long InputLimit, int OutputLimit, int ImageLimit = 0, int SpeechCharacters = 0)
 {
     private static readonly HashSet<string> ChatFields = new(StringComparer.Ordinal)
     {
@@ -41,9 +41,11 @@ internal sealed record GatewayRequest(
         "model", "input", "encoding_format", "dimensions", "user"
     };
 
-    public decimal InputUsdPerMillion => Operation == GatewayOperation.Images ? 0m : Model.InputUsdPerMillion;
+    public decimal InputUsdPerMillion => Operation is GatewayOperation.Images or GatewayOperation.Speech ? 0m : Model.InputUsdPerMillion;
     public decimal OutputUsdPerMillion => Operation is GatewayOperation.Chat or GatewayOperation.Messages ? Model.OutputUsdPerMillion : 0m;
-    public decimal ReservedUsd => Price(InputLimit, OutputLimit, ImageLimit);
+    public decimal ReservedUsd => Operation == GatewayOperation.Speech
+        ? decimal.Round(SpeechCharacters / 1_000_000m * Model.SpeechUsdPerMillion, 8, MidpointRounding.AwayFromZero)
+        : Price(InputLimit, OutputLimit, ImageLimit);
 
     private decimal Price(long inputTokens, long outputTokens, int images = 0) => decimal.Round(
         inputTokens / 1_000_000m * InputUsdPerMillion + outputTokens / 1_000_000m * OutputUsdPerMillion + images * Model.ImageUsd,
@@ -53,6 +55,8 @@ internal sealed record GatewayRequest(
     {
         if (Operation == GatewayOperation.Images)
             return usage?.Images is > 0 and var count && count <= ImageLimit ? Price(0, 0, count) : null;
+        if (Operation == GatewayOperation.Speech)
+            return usage?.SpeechCharacters == SpeechCharacters ? ReservedUsd : null;
 
         return usage is { InputTokens: { } input, OutputTokens: { } output } && input <= InputLimit && output <= OutputLimit
             ? Price(input, output)
@@ -69,6 +73,7 @@ internal sealed record GatewayRequest(
         {
             GatewayOperation.Embeddings => ModelCapability.Embeddings,
             GatewayOperation.Images => ModelCapability.Image,
+            GatewayOperation.Speech => ModelCapability.Speech,
             _ => ModelCapability.Text
         };
         if (model is null || !model.Capabilities.Contains(capability))
@@ -78,6 +83,8 @@ internal sealed record GatewayRequest(
             return AnthropicMessages.Read(body, model);
         if (operation == GatewayOperation.Images)
             return ImageGeneration.Read(body, model);
+        if (operation == GatewayOperation.Speech)
+            return SpeechGeneration.Read(body, model);
 
         var allowed = operation == GatewayOperation.Chat ? ChatFields : EmbeddingFields;
         foreach (var field in body)

@@ -29,7 +29,7 @@ internal sealed class GatewayRelay(
         var id = await wallet.ReserveAsync(key, owner, request, context.RequestAborted);
         if (id is null)
         {
-            await new GatewayError(402, "The wallet cannot cover this request's token limits.", "insufficient_quota").ToResult(context).ExecuteAsync(context);
+            await new GatewayError(402, "The wallet cannot cover this request.", "insufficient_quota").ToResult(context).ExecuteAsync(context);
             return;
         }
 
@@ -55,10 +55,13 @@ internal sealed class GatewayRelay(
                 GatewayOperation.Messages => "/api/v1/messages",
                 GatewayOperation.Embeddings => "/api/v1/embeddings",
                 GatewayOperation.Images => "/api/v1/images",
+                GatewayOperation.Speech => "/api/v1/audio/speech",
                 _ => "/api/v1/chat/completions"
             });
             outgoing.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            outgoing.Headers.Accept.ParseAdd(request.Stream ? "text/event-stream" : "application/json");
+            var speechFormat = request.Operation == GatewayOperation.Speech ? request.Body["response_format"]!.GetValue<string>() : null;
+            outgoing.Headers.Accept.ParseAdd(speechFormat is not null ? SpeechGeneration.MediaType(speechFormat)
+                : request.Stream ? "text/event-stream" : "application/json");
             outgoing.Content = JsonContent.Create(request.Body);
             using var upstream = await client.SendAsync(outgoing, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if (!upstream.IsSuccessStatusCode)
@@ -71,7 +74,9 @@ internal sealed class GatewayRelay(
                 return;
             }
 
-            if (request.Stream)
+            if (speechFormat is not null)
+                await RelaySpeechAsync(context, upstream, request, speechFormat, completion, deadline.Token, clientDeadline.Token);
+            else if (request.Stream)
                 await RelayStreamAsync(context, upstream.Content, request, completion, deadline.Token, clientDeadline.Token);
             else
                 await RelayJsonAsync(context, upstream.Content, request, completion, deadline.Token, clientDeadline.Token);
@@ -103,6 +108,35 @@ internal sealed class GatewayRelay(
                     logger.LogWarning("Unable to finalize wallet hold for model request {RequestId}.", completion.Id);
                 }
             }
+        }
+    }
+
+    private async Task RelaySpeechAsync(
+        HttpContext context, HttpResponseMessage upstream, GatewayRequest request, string format,
+        RequestCompletion completion, CancellationToken upstreamToken, CancellationToken clientToken)
+    {
+        if (upstream.Headers.TryGetValues("X-Generation-Id", out var ids) &&
+            ids.FirstOrDefault() is { Length: > 0 and <= 256 } generationId)
+            completion.UpstreamId = generationId;
+
+        var content = upstream.Content;
+        await content.LoadIntoBufferAsync(MaxUpstreamBytes, upstreamToken);
+        var audio = await content.ReadAsByteArrayAsync(upstreamToken);
+        if (upstream.StatusCode != System.Net.HttpStatusCode.OK ||
+            !SpeechGeneration.IsAudio(format, content.Headers.ContentType?.MediaType, audio))
+        {
+            await WriteErrorAsync(context,
+                new GatewayError(502, "The model provider did not return verifiable audio. The wallet hold is awaiting review.",
+                    "speech_result_unavailable"), clientToken);
+            return;
+        }
+
+        completion.Usage = new(null, null, null, SpeechCharacters: request.SpeechCharacters);
+        if (await SettleAsync(request, completion) && !clientToken.IsCancellationRequested)
+        {
+            context.Response.ContentType = SpeechGeneration.MediaType(format);
+            context.Response.ContentLength = audio.Length;
+            await context.Response.Body.WriteAsync(audio, clientToken);
         }
     }
 
