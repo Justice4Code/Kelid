@@ -191,6 +191,21 @@ operator review queue. Operators can use
 `{ "action": "release" }` or a `settle` action with `inputTokens`
 and `outputTokens` confirmed against provider records.
 
+## Use the Anthropic-compatible Messages API
+
+Send `POST /v1/messages` with `x-api-key` set to a Kelid API key and
+`anthropic-version: 2023-06-01`. Anthropic SDKs use `https://<kelid-host>`
+as their base URL. Clients using a bearer token can send the Kelid key as
+`Authorization: Bearer`. Use the Kelid catalog model ID, a `max_tokens` value
+within that model's configured limit, and user or assistant messages.
+
+The endpoint supports text, a text system prompt, and client-side custom
+tools. Set `stream: true` for Anthropic events on models with streaming enabled.
+Kelid forwards the request using the [OpenRouter Messages API](https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-messages?explorer=true).
+Wallet reconciliation uses the final reported token usage, including cache
+reads and writes in the catalog input rate. The usage ledger marks these
+requests with `apiFormat: "anthropic"`.
+
 ## Review checkout operations
 
 The Angular header also shows **Checkout operations** for signed-in users

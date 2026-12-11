@@ -21,10 +21,7 @@ internal sealed class KelidApiKeyHandler(
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
-        var header = Request.Headers.Authorization;
-        if (header.Count != 1 || !AuthenticationHeaderValue.TryParse(header[0], out var authorization) ||
-            !authorization.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ||
-            AccountSecret.ParseHash(authorization.Parameter, AccountSecret.ApiKeyPrefix) is not { } hash)
+        if (AccountSecret.ParseHash(ReadCredential(), AccountSecret.ApiKeyPrefix) is not { } hash)
         {
             return AuthenticateResult.NoResult();
         }
@@ -63,7 +60,19 @@ internal sealed class KelidApiKeyHandler(
     {
         Response.Headers.WWWAuthenticate = "Bearer";
         Response.Headers.CacheControl = "no-store";
+        if (AnthropicMessages.IsEndpoint(Context))
+            Response.Headers["request-id"] = Context.TraceIdentifier;
         return new GatewayError(401, "A valid Kelid API key is required.", "invalid_api_key")
-            .ToResult().ExecuteAsync(Context);
+            .ToResult(Context).ExecuteAsync(Context);
+    }
+
+    private string? ReadCredential()
+    {
+        var bearer = Request.Headers.Authorization;
+        if (AnthropicMessages.IsEndpoint(Context) && Request.Headers.TryGetValue(AnthropicMessages.ApiKeyHeader, out var apiKey))
+            return bearer.Count == 0 && apiKey.Count == 1 ? apiKey[0] : null;
+
+        return bearer.Count == 1 && AuthenticationHeaderValue.TryParse(bearer[0], out var authorization) &&
+            authorization.Scheme.Equals("Bearer", StringComparison.OrdinalIgnoreCase) ? authorization.Parameter : null;
     }
 }

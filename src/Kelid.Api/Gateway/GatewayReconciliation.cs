@@ -36,7 +36,7 @@ internal static class GatewayReconciliation
         var records = await usage.ListAsync(Subject(user), offset ?? 0, limit ?? 20, token);
         return Results.Ok(records.Select(entry => new
         {
-            entry.Id, entry.ApiKeyId, entry.Model, entry.Operation, entry.State, entry.ReservedUsd,
+            entry.Id, entry.ApiKeyId, entry.Model, entry.Operation, entry.ApiFormat, entry.State, entry.ReservedUsd,
             entry.ChargedUsd, entry.InputTokens, entry.OutputTokens, entry.CreatedAtUtc, entry.CompletedAtUtc
         }));
     }

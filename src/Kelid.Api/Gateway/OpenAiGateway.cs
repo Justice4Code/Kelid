@@ -62,6 +62,9 @@ internal static class OpenAiGateway
             ForwardAsync(context, catalog, relay, GatewayOperation.Chat));
         api.MapPost("/embeddings", (HttpContext context, GatewayCatalog catalog, GatewayRelay relay) =>
             ForwardAsync(context, catalog, relay, GatewayOperation.Embeddings));
+        api.MapPost("/messages", (HttpContext context, GatewayCatalog catalog, GatewayRelay relay) =>
+            ForwardAsync(context, catalog, relay, GatewayOperation.Messages))
+            .WithMetadata(new AnthropicMessages());
         endpoints.MapGatewayReconciliation();
     }
 
@@ -73,9 +76,18 @@ internal static class OpenAiGateway
     {
         context.Response.Headers.CacheControl = "no-store";
         var request = context.Request;
+        if (operation == GatewayOperation.Messages)
+        {
+            context.Response.Headers["request-id"] = context.TraceIdentifier;
+            if (AnthropicMessages.ValidateHeaders(request) is { } headerError)
+            {
+                await headerError.ToResult(context).ExecuteAsync(context);
+                return;
+            }
+        }
         if (request.ContentLength > MaxBodyBytes)
         {
-            await new GatewayError(413, "Request body exceeds 1 MiB.", "request_too_large").ToResult().ExecuteAsync(context);
+            await new GatewayError(413, "Request body exceeds 1 MiB.", "request_too_large").ToResult(context).ExecuteAsync(context);
             return;
         }
 
@@ -102,7 +114,7 @@ internal static class OpenAiGateway
 
         if (validation.Error is { } error)
         {
-            await error.ToResult().ExecuteAsync(context);
+            await error.ToResult(context).ExecuteAsync(context);
             return;
         }
 
@@ -114,7 +126,7 @@ internal static class OpenAiGateway
         }
         catch (NpgsqlException) when (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
         {
-            await new GatewayError(503, "The wallet is temporarily unavailable.", "wallet_unavailable").ToResult().ExecuteAsync(context);
+            await new GatewayError(503, "The wallet is temporarily unavailable.", "wallet_unavailable").ToResult(context).ExecuteAsync(context);
         }
     }
 }

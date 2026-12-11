@@ -30,6 +30,8 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
             ON kelid_model_requests (billing_subject, created_at DESC)
             WHERE state <> 'released';
         ALTER TABLE kelid_model_requests ADD COLUMN IF NOT EXISTS reconciled_by text;
+        ALTER TABLE kelid_model_requests ADD COLUMN IF NOT EXISTS api_format text NOT NULL DEFAULT 'openai'
+            CHECK (api_format IN ('openai', 'anthropic'));
         """;
 
     internal const string AvailableBalance = """
@@ -54,9 +56,9 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
         await using var command = new NpgsqlCommand("""
             INSERT INTO kelid_model_requests (
                 id, api_key_id, billing_subject, model_id, operation, state, reserved_usd,
-                input_usd_per_million, output_usd_per_million, created_at
+                input_usd_per_million, output_usd_per_million, created_at, api_format
             )
-            SELECT @id, k.id, @owner, @model, @operation, 'reserved', @reserved, @inputRate, @outputRate, @at
+            SELECT @id, k.id, @owner, @model, @operation, 'reserved', @reserved, @inputRate, @outputRate, @at, @format
             FROM kelid_api_keys k WHERE k.id = @key AND k.revoked_at IS NULL AND (
             """ + AvailableBalance + """
             ) >= @reserved RETURNING id;
@@ -65,7 +67,8 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
         command.Parameters.AddWithValue("key", apiKeyId);
         command.Parameters.AddWithValue("owner", owner);
         command.Parameters.AddWithValue("model", request.Model.Id);
-        command.Parameters.AddWithValue("operation", request.Operation == GatewayOperation.Chat ? "chat" : "embeddings");
+        command.Parameters.AddWithValue("operation", request.Operation == GatewayOperation.Embeddings ? "embeddings" : "chat");
+        command.Parameters.AddWithValue("format", request.Operation == GatewayOperation.Messages ? "anthropic" : "openai");
         command.Parameters.AddWithValue("reserved", request.ReservedUsd);
         command.Parameters.AddWithValue("inputRate", request.Model.InputUsdPerMillion);
         command.Parameters.AddWithValue("outputRate", request.OutputUsdPerMillion);
@@ -101,7 +104,7 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
         await using var connection = await database.OpenAsync(token);
         await using var command = new NpgsqlCommand("""
             SELECT id, api_key_id, model_id, operation, state, reserved_usd, charged_usd,
-                input_tokens, output_tokens, upstream_id, created_at, completed_at, upstream_cost_usd
+                input_tokens, output_tokens, upstream_id, created_at, completed_at, upstream_cost_usd, api_format
             FROM kelid_model_requests
             WHERE (@owner IS NOT NULL AND billing_subject = @owner) OR
                 (@owner IS NULL AND (state = 'review' OR (state = 'reserved' AND created_at <= @cutoff)))
@@ -119,7 +122,7 @@ internal sealed class GatewayUsageStore(CheckoutInvoiceStore database, TimeProvi
                 row.GetDecimal(5), row.IsDBNull(6) ? null : row.GetDecimal(6), row.IsDBNull(7) ? null : row.GetInt64(7),
                 row.IsDBNull(8) ? null : row.GetInt64(8), row.IsDBNull(9) ? null : row.GetString(9),
                 row.GetFieldValue<DateTimeOffset>(10), row.IsDBNull(11) ? null : row.GetFieldValue<DateTimeOffset>(11),
-                row.IsDBNull(12) ? null : row.GetDecimal(12)));
+                row.IsDBNull(12) ? null : row.GetDecimal(12), row.GetString(13)));
         }
 
         return entries;
@@ -161,4 +164,4 @@ internal sealed record GatewayMetering(long InputTokens, long OutputTokens, deci
 internal sealed record UsageEntry(
     Guid Id, Guid ApiKeyId, string Model, string Operation, string State, decimal ReservedUsd,
     decimal? ChargedUsd, long? InputTokens, long? OutputTokens, string? UpstreamId, DateTimeOffset CreatedAtUtc,
-    DateTimeOffset? CompletedAtUtc, decimal? UpstreamCostUsd);
+    DateTimeOffset? CompletedAtUtc, decimal? UpstreamCostUsd, string ApiFormat);

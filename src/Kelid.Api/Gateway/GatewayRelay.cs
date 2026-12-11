@@ -22,18 +22,20 @@ internal sealed class GatewayRelay(
     {
         if (options.Value.ApiKey is not { } apiKey)
         {
-            await new GatewayError(503, "Model inference is currently unavailable.", "gateway_unavailable").ToResult().ExecuteAsync(context);
+            await new GatewayError(503, "Model inference is currently unavailable.", "gateway_unavailable").ToResult(context).ExecuteAsync(context);
             return;
         }
 
         var id = await wallet.ReserveAsync(key, owner, request, context.RequestAborted);
         if (id is null)
         {
-            await new GatewayError(402, "The wallet cannot cover this request's token limits.", "insufficient_quota").ToResult().ExecuteAsync(context);
+            await new GatewayError(402, "The wallet cannot cover this request's token limits.", "insufficient_quota").ToResult(context).ExecuteAsync(context);
             return;
         }
 
         context.Response.Headers["X-Request-Id"] = id.Value.ToString("D");
+        if (request.Operation == GatewayOperation.Messages)
+            context.Response.Headers["request-id"] = id.Value.ToString("D");
         var completion = new RequestCompletion(id.Value);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
         deadline.CancelAfter(TimeSpan.FromMinutes(2));
@@ -48,8 +50,12 @@ internal sealed class GatewayRelay(
             }
 
             using var client = clients.CreateClient(ClientName);
-            using var outgoing = new HttpRequestMessage(HttpMethod.Post,
-                request.Operation == GatewayOperation.Chat ? "/api/v1/chat/completions" : "/api/v1/embeddings");
+            using var outgoing = new HttpRequestMessage(HttpMethod.Post, request.Operation switch
+            {
+                GatewayOperation.Messages => "/api/v1/messages",
+                GatewayOperation.Embeddings => "/api/v1/embeddings",
+                _ => "/api/v1/chat/completions"
+            });
             outgoing.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
             outgoing.Headers.Accept.ParseAdd(request.Stream ? "text/event-stream" : "application/json");
             outgoing.Content = JsonContent.Create(request.Body);
@@ -60,7 +66,7 @@ internal sealed class GatewayRelay(
                 if (status is 400 or 401 or 402 or 403 or 404 or 413 or 422 or 429)
                     completion.State = "released";
 
-                await WriteErrorAsync(context, ProviderError(status), clientDeadline.Token);
+                await WriteErrorAsync(context, ProviderError(status, request.Operation), clientDeadline.Token);
                 return;
             }
 
@@ -112,7 +118,8 @@ internal sealed class GatewayRelay(
         }
 
         CaptureUsage(payload, request, completion);
-        if (payload["error"] is not null)
+        if (payload["error"] is not null || (request.Operation == GatewayOperation.Messages &&
+            (AnthropicMessages.Text(payload["type"]) != "message" || payload["content"] is not JsonArray)))
         {
             await WriteErrorAsync(context, UpstreamUnavailable, clientToken);
             return;
@@ -159,7 +166,7 @@ internal sealed class GatewayRelay(
             data.Clear();
             if (frame == "[DONE]")
             {
-                if (await SettleAsync(request, completion))
+                if (request.Operation != GatewayOperation.Messages && await SettleAsync(request, completion))
                     await WriteEventAsync(context, "[DONE]", clientToken);
                 else
                     await WriteErrorAsync(context, MissingUsage, clientToken);
@@ -170,6 +177,13 @@ internal sealed class GatewayRelay(
             {
                 await WriteErrorAsync(context, UpstreamUnavailable, clientToken);
                 return;
+            }
+
+            if (request.Operation == GatewayOperation.Messages)
+            {
+                if (await RelayMessageEventAsync(context, request, completion, payload, clientToken))
+                    return;
+                continue;
             }
 
             CaptureUsage(payload, request, completion);
@@ -190,18 +204,73 @@ internal sealed class GatewayRelay(
         await WriteErrorAsync(context, UpstreamUnavailable, clientToken);
     }
 
-    private static void CaptureUsage(JsonObject payload, GatewayRequest request, RequestCompletion completion)
+    private async Task<bool> RelayMessageEventAsync(
+        HttpContext context, GatewayRequest request, RequestCompletion completion, JsonObject payload, CancellationToken token)
+    {
+        var type = AnthropicMessages.Text(payload["type"]);
+        if (string.IsNullOrEmpty(type) || !type.All(character => char.IsAsciiLetterOrDigit(character) || character == '_') ||
+            type == "error" || payload["error"] is not null)
+        {
+            await WriteErrorAsync(context, UpstreamUnavailable, token);
+            return true;
+        }
+
+        if (type == "message_start")
+        {
+            if (completion.MessageStarted || payload["message"] is not JsonObject message)
+            {
+                await WriteErrorAsync(context, UpstreamUnavailable, token);
+                return true;
+            }
+            completion.MessageStarted = true;
+            CaptureUsage(message, request, completion);
+        }
+        else
+        {
+            if (!completion.MessageStarted && type != "ping")
+            {
+                await WriteErrorAsync(context, UpstreamUnavailable, token);
+                return true;
+            }
+            var terminalUsage = type == "message_delta";
+            CaptureUsage(payload, request, completion, terminalUsage);
+        }
+
+        if (type == "message_stop")
+        {
+            if (completion.MessageStarted && completion.MessageOutputReported && await SettleAsync(request, completion))
+                await WriteEventAsync(context, payload.ToJsonString(), token, type);
+            else
+                await WriteErrorAsync(context, MissingUsage, token);
+            return true;
+        }
+
+        await WriteEventAsync(context, payload.ToJsonString(), token, type);
+        return false;
+    }
+
+    private static void CaptureUsage(
+        JsonObject payload, GatewayRequest request, RequestCompletion completion, bool finalMessageUsage = false)
     {
         if (payload["id"] is JsonValue id && id.TryGetValue<string>(out var value) && value is { Length: > 0 and <= 200 })
             completion.UpstreamId = value;
         if (payload["usage"] is JsonObject usage)
         {
-            var input = Count(usage["prompt_tokens"]);
-            var output = request.Operation == GatewayOperation.Embeddings ? 0 : Count(usage["completion_tokens"]);
             var cost = usage["cost"] is JsonValue costValue && costValue.TryGetValue<decimal>(out var total) && total >= 0m
                 ? (decimal?)total : null;
-            if (input is { } inputTokens && output is { } outputTokens)
-                completion.Usage = new(inputTokens, outputTokens, cost);
+            if (request.Operation == GatewayOperation.Messages)
+            {
+                if (finalMessageUsage && Count(usage["output_tokens"]) is not null)
+                    completion.MessageOutputReported = true;
+                completion.Usage = completion.MessageTokens.Record(usage, cost);
+            }
+            else
+            {
+                var input = Count(usage["prompt_tokens"]);
+                var output = request.Operation == GatewayOperation.Embeddings ? 0 : Count(usage["completion_tokens"]);
+                if (input is { } inputTokens && output is { } outputTokens)
+                    completion.Usage = new(inputTokens, outputTokens, cost);
+            }
             usage.Remove("cost");
             usage.Remove("cost_details");
         }
@@ -228,10 +297,11 @@ internal sealed class GatewayRelay(
         return true;
     }
 
-    private static GatewayError ProviderError(int status) => status switch
+    private static GatewayError ProviderError(int status, GatewayOperation operation) => status switch
     {
         400 or 413 or 422 => new(400, "The model rejected this request.", "invalid_request"),
         429 => new(429, "The model provider is rate limiting requests.", "rate_limit_exceeded"),
+        503 or 529 when operation == GatewayOperation.Messages => new(status, "The model provider is overloaded.", "upstream_overloaded"),
         _ => UpstreamUnavailable
     };
 
@@ -240,22 +310,26 @@ internal sealed class GatewayRelay(
         if (token.IsCancellationRequested) return;
         if (context.Response.HasStarted)
         {
-            await WriteEventAsync(context, JsonSerializer.Serialize(error.Body), token);
+            if (AnthropicMessages.IsEndpoint(context))
+                await WriteEventAsync(context, JsonSerializer.Serialize(AnthropicMessages.Error(error, context)), token, "error");
+            else
+                await WriteEventAsync(context, JsonSerializer.Serialize(error.Body), token);
             return;
         }
 
         context.Response.ContentType = null;
         context.Response.Headers.Remove("X-Accel-Buffering");
-        await error.ToResult().ExecuteAsync(context);
+        await error.ToResult(context).ExecuteAsync(context);
     }
 
-    private static async Task WriteEventAsync(HttpContext context, string data, CancellationToken token)
+    private static async Task WriteEventAsync(HttpContext context, string data, CancellationToken token, string? eventName = null)
     {
         // Continue reading the provider for billing even if the client drops its stream.
         if (token.IsCancellationRequested) return;
         try
         {
-            await context.Response.WriteAsync($"data: {data}\n\n", token);
+            var eventPrefix = eventName is null ? string.Empty : $"event: {eventName}\n";
+            await context.Response.WriteAsync($"{eventPrefix}data: {data}\n\n", token);
             await context.Response.Body.FlushAsync(token);
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
@@ -273,5 +347,36 @@ internal sealed class GatewayRelay(
         public GatewayMetering? Usage { get; set; }
         public string? UpstreamId { get; set; }
         public bool Settled { get; set; }
+        public bool MessageStarted { get; set; }
+        public bool MessageOutputReported { get; set; }
+        public AnthropicUsage MessageTokens { get; } = new();
+    }
+
+    private sealed class AnthropicUsage
+    {
+        private long? input;
+        private long? output;
+        private long? cacheWrite = 0;
+        private long? cacheRead = 0;
+        private decimal? cost;
+
+        public GatewayMetering? Record(JsonObject usage, decimal? upstreamCost)
+        {
+            input = Latest(usage, "input_tokens", input);
+            output = Latest(usage, "output_tokens", output);
+            cacheWrite = Latest(usage, "cache_creation_input_tokens", cacheWrite);
+            cacheRead = Latest(usage, "cache_read_input_tokens", cacheRead);
+            cost = upstreamCost ?? cost;
+
+            if (input is not { } nativeInput || output is not { } nativeOutput ||
+                cacheWrite is not { } created || cacheRead is not { } read)
+                return null;
+
+            var inputTotal = (decimal)nativeInput + created + read;
+            return inputTotal <= long.MaxValue ? new((long)inputTotal, nativeOutput, cost) : null;
+        }
+
+        private static long? Latest(JsonObject usage, string name, long? prior) =>
+            usage[name] is { } value ? Count(value) : prior;
     }
 }

@@ -22,7 +22,7 @@ internal sealed record GatewayModel(
     string Id, OpenRouterModelOptions Upstream, ModelCapability[] Capabilities,
     decimal InputUsdPerMillion, decimal OutputUsdPerMillion);
 
-internal enum GatewayOperation { Chat, Embeddings }
+internal enum GatewayOperation { Chat, Embeddings, Messages }
 
 internal sealed record GatewayRequest(
     GatewayModel Model, GatewayOperation Operation, JsonObject Body, bool Stream, bool IncludeUsage,
@@ -40,7 +40,7 @@ internal sealed record GatewayRequest(
         "model", "input", "encoding_format", "dimensions", "user"
     };
 
-    public decimal OutputUsdPerMillion => Operation == GatewayOperation.Chat ? Model.OutputUsdPerMillion : 0m;
+    public decimal OutputUsdPerMillion => Operation == GatewayOperation.Embeddings ? 0m : Model.OutputUsdPerMillion;
     public decimal ReservedUsd => Price(InputLimit, OutputLimit);
 
     public decimal Price(long inputTokens, long outputTokens) => decimal.Round(
@@ -56,9 +56,12 @@ internal sealed record GatewayRequest(
             return Invalid("Select a model.", "model");
 
         var model = catalog.Find(id);
-        var capability = operation == GatewayOperation.Chat ? ModelCapability.Text : ModelCapability.Embeddings;
+        var capability = operation == GatewayOperation.Embeddings ? ModelCapability.Embeddings : ModelCapability.Text;
         if (model is null || !model.Capabilities.Contains(capability))
             return new(Error: new(404, "This model is unavailable for the requested endpoint.", "model_not_found", "model"));
+
+        if (operation == GatewayOperation.Messages)
+            return AnthropicMessages.Read(body, model);
 
         var allowed = operation == GatewayOperation.Chat ? ChatFields : EmbeddingFields;
         foreach (var field in body)
@@ -192,5 +195,8 @@ internal sealed record GatewayError(int Status, string Message, string Code, str
         }
     };
 
-    public IResult ToResult() => Results.Json(Body, statusCode: Status);
+    public IResult ToResult(HttpContext? context = null) =>
+        context is not null && AnthropicMessages.IsEndpoint(context)
+            ? Results.Json(AnthropicMessages.Error(this, context), statusCode: Status)
+            : Results.Json(Body, statusCode: Status);
 }
