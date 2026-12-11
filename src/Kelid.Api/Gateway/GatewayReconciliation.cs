@@ -37,7 +37,8 @@ internal static class GatewayReconciliation
         return Results.Ok(records.Select(entry => new
         {
             entry.Id, entry.ApiKeyId, entry.Model, entry.Operation, entry.ApiFormat, entry.State, entry.ReservedUsd,
-            entry.ChargedUsd, entry.InputTokens, entry.OutputTokens, entry.CreatedAtUtc, entry.CompletedAtUtc
+            entry.ChargedUsd, entry.InputTokens, entry.OutputTokens, entry.CreatedAtUtc, entry.CompletedAtUtc,
+            entry.ImageUnitUsd, entry.RequestedImages, entry.GeneratedImages
         }));
     }
 
@@ -52,12 +53,13 @@ internal static class GatewayReconciliation
         Guid id, ReconcileRequest request, ClaimsPrincipal user, GatewayUsageStore usage, CancellationToken token)
     {
         var release = request.Action == "release";
-        if (!release && (request.Action != "settle" || request.InputTokens is null or < 0 ||
-            request.OutputTokens is null or < 0))
-            return Results.BadRequest(new { Detail = "Choose release, or settle with nonnegative input and output token counts." });
+        var tokenUsage = request.GeneratedImages is null && request.InputTokens is >= 0 && request.OutputTokens is >= 0;
+        var imageUsage = request.GeneratedImages is > 0 && request.InputTokens is null && request.OutputTokens is null;
+        if (!release && (request.Action != "settle" || !(tokenUsage || imageUsage)))
+            return Results.BadRequest(new { Detail = "Choose release, or settle with token counts or a positive image count." });
 
         return await usage.ReconcileAsync(id, Subject(user), release, release ? null : request.InputTokens,
-            release ? null : request.OutputTokens, token)
+            release ? null : request.OutputTokens, release ? null : request.GeneratedImages, token)
             ? Results.NoContent()
             : Results.Conflict(new { Detail = "There is no reviewable hold at this amount." });
     }
@@ -66,5 +68,5 @@ internal static class GatewayReconciliation
     private static IResult InvalidPage() =>
         Results.BadRequest(new { Detail = "Offset must be nonnegative and limit must be between 1 and 100." });
     private static string Subject(ClaimsPrincipal user) => user.FindFirstValue("sub")!;
-    private sealed record ReconcileRequest(string? Action, long? InputTokens, long? OutputTokens);
+    private sealed record ReconcileRequest(string? Action, long? InputTokens, long? OutputTokens, int? GeneratedImages);
 }

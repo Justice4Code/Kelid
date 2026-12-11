@@ -27,6 +27,14 @@ internal sealed class OpenRouterModelOptions
     public string ModelId { get; set; } = "";
     public int MaxInputTokens { get; set; }
     public int MaxOutputTokens { get; set; }
+    public ImageGenerationOptions? ImageGeneration { get; set; }
+}
+
+internal sealed class ImageGenerationOptions
+{
+    public int MaxImages { get; set; } = 1;
+    public string? Size { get; set; }
+    public string? Quality { get; set; }
 }
 
 internal sealed class ModelRate
@@ -107,7 +115,7 @@ internal sealed class CatalogOptionsValidator : IValidateOptions<CatalogOptions>
             if (model.OpenRouter is { } upstream &&
                 (!ValidGatewayModel(model, upstream, billingUnits)))
             {
-                failures.Add($"Model '{model.Id}' requires a single OpenRouter model ID, token limits, and rates matching its gateway capabilities.");
+                failures.Add($"Model '{model.Id}' requires a single OpenRouter model ID, usage limits, and rates matching its gateway capabilities.");
             }
         }
 
@@ -118,11 +126,22 @@ internal sealed class CatalogOptionsValidator : IValidateOptions<CatalogOptions>
     {
         var chat = model.Capabilities.Contains(ModelCapability.Text);
         var embeddings = model.Capabilities.Contains(ModelCapability.Embeddings);
+        var image = upstream.ImageGeneration;
+        var validImage = image is null || (model.Capabilities.Contains(ModelCapability.Image) &&
+            billingUnits.Contains(BillingUnit.Image) && image.MaxImages is >= 1 and <= 10 &&
+            (image.Size is null || ValidImageSize(image.Size)) &&
+            image.Quality is null or "auto" or "low" or "medium" or "high" or "xhigh" or "max" or "standard" or "hd");
         return upstream.ModelId.Split('/') is [var provider, var modelId] &&
             provider.Length > 0 && modelId.Length > 0 &&
             upstream.ModelId.All(character => char.IsAsciiLetterOrDigit(character) || character is '/' or '-' or '_' or '.' or ':') &&
-            !upstream.ModelId.Equals("openrouter/auto", StringComparison.OrdinalIgnoreCase) && (chat || embeddings) &&
-            upstream.MaxInputTokens > 0 && billingUnits.Contains(BillingUnit.MillionInputTokens) &&
+            !upstream.ModelId.Equals("openrouter/auto", StringComparison.OrdinalIgnoreCase) &&
+            (chat || embeddings || image is not null) && validImage &&
+            (!(chat || embeddings) || upstream.MaxInputTokens > 0 && billingUnits.Contains(BillingUnit.MillionInputTokens)) &&
             (!chat || upstream.MaxOutputTokens > 0 && billingUnits.Contains(BillingUnit.MillionOutputTokens));
     }
+
+    private static bool ValidImageSize(string size) =>
+        size == "auto" || size.Split('x') is [var width, var height] &&
+        width.All(char.IsAsciiDigit) && height.All(char.IsAsciiDigit) &&
+        int.TryParse(width, out var w) && int.TryParse(height, out var h) && w > 0 && h > 0;
 }

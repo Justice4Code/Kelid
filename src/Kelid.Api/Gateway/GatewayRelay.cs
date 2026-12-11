@@ -54,6 +54,7 @@ internal sealed class GatewayRelay(
             {
                 GatewayOperation.Messages => "/api/v1/messages",
                 GatewayOperation.Embeddings => "/api/v1/embeddings",
+                GatewayOperation.Images => "/api/v1/images",
                 _ => "/api/v1/chat/completions"
             });
             outgoing.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
@@ -126,7 +127,9 @@ internal sealed class GatewayRelay(
         }
         if (!await SettleAsync(request, completion))
         {
-            await WriteErrorAsync(context, MissingUsage, clientToken);
+            await WriteErrorAsync(context, request.Operation == GatewayOperation.Images
+                ? new GatewayError(502, "The model provider did not return verifiable images. The wallet hold is awaiting review.", "image_result_unavailable")
+                : MissingUsage, clientToken);
             return;
         }
 
@@ -254,10 +257,16 @@ internal sealed class GatewayRelay(
     {
         if (payload["id"] is JsonValue id && id.TryGetValue<string>(out var value) && value is { Length: > 0 and <= 200 })
             completion.UpstreamId = value;
-        if (payload["usage"] is JsonObject usage)
+        var usage = payload["usage"] as JsonObject;
+        var cost = usage?["cost"] is JsonValue costValue && costValue.TryGetValue<decimal>(out var total) && total >= 0m
+            ? (decimal?)total : null;
+        if (request.Operation == GatewayOperation.Images)
         {
-            var cost = usage["cost"] is JsonValue costValue && costValue.TryGetValue<decimal>(out var total) && total >= 0m
-                ? (decimal?)total : null;
+            completion.Usage = new(Count(usage?["prompt_tokens"]), Count(usage?["completion_tokens"]),
+                cost, ImageGeneration.CountCompleted(payload, request));
+        }
+        else if (usage is not null)
+        {
             if (request.Operation == GatewayOperation.Messages)
             {
                 if (finalMessageUsage && Count(usage["output_tokens"]) is not null)
@@ -271,9 +280,10 @@ internal sealed class GatewayRelay(
                 if (input is { } inputTokens && output is { } outputTokens)
                     completion.Usage = new(inputTokens, outputTokens, cost);
             }
-            usage.Remove("cost");
-            usage.Remove("cost_details");
         }
+
+        usage?.Remove("cost");
+        usage?.Remove("cost_details");
 
         if (payload.ContainsKey("model"))
             payload["model"] = request.Model.Id;
@@ -286,13 +296,12 @@ internal sealed class GatewayRelay(
 
     private async Task<bool> SettleAsync(GatewayRequest request, RequestCompletion completion)
     {
-        if (!request.CanSettle(completion.Usage))
+        if (request.Charge(completion.Usage) is not { } amount)
             return false;
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var usage = completion.Usage!;
-        await wallet.FinishAsync(completion.Id, "settled", request.Price(usage.InputTokens, usage.OutputTokens),
-            usage, completion.UpstreamId, timeout.Token);
+        await wallet.FinishAsync(completion.Id, "settled", amount,
+            completion.Usage, completion.UpstreamId, timeout.Token);
         completion.Settled = true;
         return true;
     }

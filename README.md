@@ -206,6 +206,24 @@ Wallet reconciliation uses the final reported token usage, including cache
 reads and writes in the catalog input rate. The usage ledger marks these
 requests with `apiFormat: "anthropic"`.
 
+## Generate images
+
+Send `POST /v1/images/generations` with a Kelid API key, a published
+`model`, and a text `prompt`. Use `n` to request multiple images within the
+model's limit. The response includes completed images in `data`. Inline
+`b64_json` is the default. Use `response_format: "url"` for a signed
+download URL, with inline image data as a possible fallback.
+
+Enable the route for a catalog model by adding the `Image` capability, an
+`Image` retail rate, and an `OpenRouter:ImageGeneration` section alongside
+the upstream model ID. `MaxImages` defaults to one. The optional fixed
+`Size` and `Quality` settings make the configured price apply to a single
+output profile. Kelid reserves the price of all requested images and bills
+for the completed images returned by the
+[OpenRouter Images API](https://openrouter.ai/docs/guides/overview/multimodal/image-generation).
+For image holds in the review queue, an operator can settle with
+`{ "action": "settle", "generatedImages": 1 }`.
+
 ## Review checkout operations
 
 The Angular header also shows **Checkout operations** for signed-in users

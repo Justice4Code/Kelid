@@ -9,7 +9,8 @@ internal sealed class GatewayCatalog(IOptions<CatalogOptions> options)
     public IEnumerable<GatewayModel> Models => options.Value.Models
         .Where(model => model.Published && model.OpenRouter is not null)
         .Select(model => new GatewayModel(model.Id, model.OpenRouter!, model.Capabilities,
-            Rate(model, BillingUnit.MillionInputTokens), Rate(model, BillingUnit.MillionOutputTokens)));
+            Rate(model, BillingUnit.MillionInputTokens), Rate(model, BillingUnit.MillionOutputTokens),
+            Rate(model, BillingUnit.Image)));
 
     public GatewayModel? Find(string id) => Models.FirstOrDefault(model => model.Id.Equals(id, StringComparison.Ordinal));
 
@@ -20,13 +21,13 @@ internal sealed class GatewayCatalog(IOptions<CatalogOptions> options)
 
 internal sealed record GatewayModel(
     string Id, OpenRouterModelOptions Upstream, ModelCapability[] Capabilities,
-    decimal InputUsdPerMillion, decimal OutputUsdPerMillion);
+    decimal InputUsdPerMillion, decimal OutputUsdPerMillion, decimal ImageUsd);
 
-internal enum GatewayOperation { Chat, Embeddings, Messages }
+internal enum GatewayOperation { Chat, Embeddings, Messages, Images }
 
 internal sealed record GatewayRequest(
     GatewayModel Model, GatewayOperation Operation, JsonObject Body, bool Stream, bool IncludeUsage,
-    long InputLimit, int OutputLimit)
+    long InputLimit, int OutputLimit, int ImageLimit = 0)
 {
     private static readonly HashSet<string> ChatFields = new(StringComparer.Ordinal)
     {
@@ -40,15 +41,23 @@ internal sealed record GatewayRequest(
         "model", "input", "encoding_format", "dimensions", "user"
     };
 
-    public decimal OutputUsdPerMillion => Operation == GatewayOperation.Embeddings ? 0m : Model.OutputUsdPerMillion;
-    public decimal ReservedUsd => Price(InputLimit, OutputLimit);
+    public decimal InputUsdPerMillion => Operation == GatewayOperation.Images ? 0m : Model.InputUsdPerMillion;
+    public decimal OutputUsdPerMillion => Operation is GatewayOperation.Chat or GatewayOperation.Messages ? Model.OutputUsdPerMillion : 0m;
+    public decimal ReservedUsd => Price(InputLimit, OutputLimit, ImageLimit);
 
-    public decimal Price(long inputTokens, long outputTokens) => decimal.Round(
-        inputTokens / 1_000_000m * Model.InputUsdPerMillion + outputTokens / 1_000_000m * OutputUsdPerMillion,
+    private decimal Price(long inputTokens, long outputTokens, int images = 0) => decimal.Round(
+        inputTokens / 1_000_000m * InputUsdPerMillion + outputTokens / 1_000_000m * OutputUsdPerMillion + images * Model.ImageUsd,
         8, MidpointRounding.AwayFromZero);
 
-    public bool CanSettle(GatewayMetering? usage) =>
-        usage is not null && usage.InputTokens <= InputLimit && usage.OutputTokens <= OutputLimit;
+    public decimal? Charge(GatewayMetering? usage)
+    {
+        if (Operation == GatewayOperation.Images)
+            return usage?.Images is > 0 and var count && count <= ImageLimit ? Price(0, 0, count) : null;
+
+        return usage is { InputTokens: { } input, OutputTokens: { } output } && input <= InputLimit && output <= OutputLimit
+            ? Price(input, output)
+            : null;
+    }
 
     public static GatewayRequestResult Read(JsonObject body, GatewayCatalog catalog, GatewayOperation operation)
     {
@@ -56,12 +65,19 @@ internal sealed record GatewayRequest(
             return Invalid("Select a model.", "model");
 
         var model = catalog.Find(id);
-        var capability = operation == GatewayOperation.Embeddings ? ModelCapability.Embeddings : ModelCapability.Text;
+        var capability = operation switch
+        {
+            GatewayOperation.Embeddings => ModelCapability.Embeddings,
+            GatewayOperation.Images => ModelCapability.Image,
+            _ => ModelCapability.Text
+        };
         if (model is null || !model.Capabilities.Contains(capability))
             return new(Error: new(404, "This model is unavailable for the requested endpoint.", "model_not_found", "model"));
 
         if (operation == GatewayOperation.Messages)
             return AnthropicMessages.Read(body, model);
+        if (operation == GatewayOperation.Images)
+            return ImageGeneration.Read(body, model);
 
         var allowed = operation == GatewayOperation.Chat ? ChatFields : EmbeddingFields;
         foreach (var field in body)

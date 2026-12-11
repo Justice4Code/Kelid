@@ -65,6 +65,8 @@ internal static class OpenAiGateway
         api.MapPost("/messages", (HttpContext context, GatewayCatalog catalog, GatewayRelay relay) =>
             ForwardAsync(context, catalog, relay, GatewayOperation.Messages))
             .WithMetadata(new AnthropicMessages());
+        api.MapPost("/images/generations", (HttpContext context, GatewayCatalog catalog, GatewayRelay relay) =>
+            ForwardAsync(context, catalog, relay, GatewayOperation.Images));
         endpoints.MapGatewayReconciliation();
     }
 
