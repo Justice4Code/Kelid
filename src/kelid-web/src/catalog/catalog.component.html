@@ -1,0 +1,82 @@
+<header class="site-header">
+  <div class="page-width header-content">
+    <span class="wordmark" lang="en">Kelid</span>
+    <nav class="header-links">
+      <a href="#top-up">{{ topUpTitle() }}</a>
+      @if (canOperate()) {
+        <a href="#checkout-operations">{{ operationsTitle() }}</a>
+      }
+    </nav>
+    <div class="language-switch">
+      <button type="button" lang="en" [attr.aria-pressed]="language() === 'en'" (click)="language.set('en')">
+        English
+      </button>
+      <button type="button" lang="fa" [attr.aria-pressed]="language() === 'fa'" (click)="language.set('fa')">
+        فارسی
+      </button>
+    </div>
+  </div>
+</header>
+
+<main class="page-width">
+  <h1>{{ copy().title }}</h1>
+  <p class="price-note">{{ copy().priceNote }}</p>
+
+  @if (state().status === 'loading') {
+    <p class="notice" role="status">{{ copy().loading }}</p>
+  } @else if (state().status === 'error') {
+    <div class="notice">
+      <p role="alert">{{ copy().unavailable }}</p>
+      <button type="button" (click)="retry()">{{ copy().retry }}</button>
+    </div>
+  } @else if (capabilities().length === 0) {
+    <p class="notice" role="status">{{ copy().empty }}</p>
+  } @else {
+    <div class="filters">
+      <label>
+        {{ copy().search }}
+        <input #searchInput type="search" dir="auto" [value]="search()" (input)="search.set(searchInput.value)">
+      </label>
+      <label>
+        {{ copy().capability }}
+        <select #capabilitySelect (change)="capability.set(capabilitySelect.value)">
+          <option value="" [selected]="capability() === ''">{{ copy().allCapabilities }}</option>
+          @for (option of capabilities(); track option) {
+            <option [value]="option" [selected]="capability() === option">
+              {{ copy().capabilities[option] ?? option }}
+            </option>
+          }
+        </select>
+      </label>
+    </div>
+
+    @if (visibleModels().length === 0) {
+      <p class="notice" role="status">{{ copy().noMatches }}</p>
+    } @else {
+      <ul class="model-grid">
+        @for (model of visibleModels(); track model.id) {
+          <li class="model">
+            <h2>{{ model.name }}</h2>
+            <code><bdi>{{ model.id }}</bdi></code>
+            <ul class="model-capabilities">
+              @for (item of model.capabilities; track item) {
+                <li>{{ copy().capabilities[item] ?? item }}</li>
+              }
+            </ul>
+            <dl class="model-rates">
+              @for (rate of model.rates; track rate.unit) {
+                <div>
+                  <dt>{{ copy().units[rate.unit] ?? rate.unit }}</dt>
+                  <dd><bdi>{{ formatPrice(rate.priceUsdIncludingTax) }}</bdi></dd>
+                </div>
+              }
+            </dl>
+          </li>
+        }
+      </ul>
+    }
+  }
+
+  <kelid-top-up-quote [language]="language()" />
+  <kelid-checkout-operations [language]="language()" (access)="canOperate.set($event)" />
+</main>

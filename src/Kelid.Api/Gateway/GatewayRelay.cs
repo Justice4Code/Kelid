@@ -1,0 +1,277 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.Options;
+using Npgsql;
+
+namespace Kelid.Api.Gateway;
+
+internal sealed class GatewayRelay(
+    IHttpClientFactory clients, IOptions<GatewayOptions> options, GatewayUsageStore wallet,
+    IHostApplicationLifetime lifetime, ILogger<GatewayRelay> logger)
+{
+    public const string ClientName = "OpenRouterInference";
+    private const int MaxUpstreamBytes = 16 * 1024 * 1024;
+    private static readonly GatewayError UpstreamUnavailable =
+        new(502, "The model provider could not complete the request.", "upstream_error");
+    private static readonly GatewayError MissingUsage =
+        new(502, "The model provider did not report usable token counts. The wallet hold is awaiting review.", "usage_unavailable");
+
+    public async Task SendAsync(HttpContext context, GatewayRequest request, Guid key, string owner)
+    {
+        if (options.Value.ApiKey is not { } apiKey)
+        {
+            await new GatewayError(503, "Model inference is currently unavailable.", "gateway_unavailable").ToResult().ExecuteAsync(context);
+            return;
+        }
+
+        var id = await wallet.ReserveAsync(key, owner, request, context.RequestAborted);
+        if (id is null)
+        {
+            await new GatewayError(402, "The wallet cannot cover this request's token limits.", "insufficient_quota").ToResult().ExecuteAsync(context);
+            return;
+        }
+
+        context.Response.Headers["X-Request-Id"] = id.Value.ToString("D");
+        var completion = new RequestCompletion(id.Value);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.ApplicationStopping);
+        deadline.CancelAfter(TimeSpan.FromMinutes(2));
+        using var clientDeadline = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, context.RequestAborted);
+
+        try
+        {
+            if (context.RequestAborted.IsCancellationRequested)
+            {
+                completion.State = "released";
+                return;
+            }
+
+            using var client = clients.CreateClient(ClientName);
+            using var outgoing = new HttpRequestMessage(HttpMethod.Post,
+                request.Operation == GatewayOperation.Chat ? "/api/v1/chat/completions" : "/api/v1/embeddings");
+            outgoing.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+            outgoing.Headers.Accept.ParseAdd(request.Stream ? "text/event-stream" : "application/json");
+            outgoing.Content = JsonContent.Create(request.Body);
+            using var upstream = await client.SendAsync(outgoing, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (!upstream.IsSuccessStatusCode)
+            {
+                var status = (int)upstream.StatusCode;
+                if (status is 400 or 401 or 402 or 403 or 404 or 413 or 422 or 429)
+                    completion.State = "released";
+
+                await WriteErrorAsync(context, ProviderError(status), clientDeadline.Token);
+                return;
+            }
+
+            if (request.Stream)
+                await RelayStreamAsync(context, upstream.Content, request, completion, deadline.Token, clientDeadline.Token);
+            else
+                await RelayJsonAsync(context, upstream.Content, request, completion, deadline.Token, clientDeadline.Token);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or IOException or JsonException or ArgumentException or
+            OperationCanceledException or NpgsqlException)
+        {
+            logger.LogWarning("Model request {RequestId} ended with {ExceptionType}.", id, exception.GetType().Name);
+            if (!context.RequestAborted.IsCancellationRequested && !completion.Settled)
+            {
+                var error = deadline.IsCancellationRequested
+                    ? new GatewayError(504, "The model provider timed out.", "upstream_timeout")
+                    : UpstreamUnavailable;
+                await WriteErrorAsync(context, error, context.RequestAborted);
+            }
+        }
+        finally
+        {
+            if (!completion.Settled)
+            {
+                using var finishTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                try
+                {
+                    await wallet.FinishAsync(completion.Id, completion.State, null, completion.Usage,
+                        completion.UpstreamId, finishTimeout.Token);
+                }
+                catch (Exception exception) when (exception is NpgsqlException or OperationCanceledException)
+                {
+                    logger.LogWarning("Unable to finalize wallet hold for model request {RequestId}.", completion.Id);
+                }
+            }
+        }
+    }
+
+    private async Task RelayJsonAsync(
+        HttpContext context, HttpContent content, GatewayRequest request, RequestCompletion completion,
+        CancellationToken upstreamToken, CancellationToken clientToken)
+    {
+        await content.LoadIntoBufferAsync(MaxUpstreamBytes, upstreamToken);
+        var payload = await content.ReadFromJsonAsync<JsonObject>(upstreamToken);
+        if (payload is null)
+        {
+            await WriteErrorAsync(context, UpstreamUnavailable, clientToken);
+            return;
+        }
+
+        CaptureUsage(payload, request, completion);
+        if (payload["error"] is not null)
+        {
+            await WriteErrorAsync(context, UpstreamUnavailable, clientToken);
+            return;
+        }
+        if (!await SettleAsync(request, completion))
+        {
+            await WriteErrorAsync(context, MissingUsage, clientToken);
+            return;
+        }
+
+        if (!clientToken.IsCancellationRequested)
+            await context.Response.WriteAsJsonAsync(payload, clientToken);
+    }
+
+    private async Task RelayStreamAsync(
+        HttpContext context, HttpContent content, GatewayRequest request, RequestCompletion completion,
+        CancellationToken upstreamToken, CancellationToken clientToken)
+    {
+        if (!string.Equals(content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+        {
+            await WriteErrorAsync(context, UpstreamUnavailable, clientToken);
+            return;
+        }
+
+        context.Response.ContentType = "text/event-stream";
+        context.Response.Headers["X-Accel-Buffering"] = "no";
+        await using var stream = await content.ReadAsStreamAsync(upstreamToken);
+        using var reader = new StreamReader(stream);
+        var data = new StringBuilder();
+        while (await reader.ReadLineAsync(upstreamToken) is { } line)
+        {
+            if (line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                data.AppendLine(line[5..].TrimStart(' '));
+                if (data.Length > MaxUpstreamBytes)
+                    throw new InvalidDataException("Upstream event exceeds the gateway size limit.");
+                continue;
+            }
+
+            if (line.Length != 0 || data.Length == 0)
+                continue;
+
+            var frame = data.ToString().TrimEnd('\r', '\n');
+            data.Clear();
+            if (frame == "[DONE]")
+            {
+                if (await SettleAsync(request, completion))
+                    await WriteEventAsync(context, "[DONE]", clientToken);
+                else
+                    await WriteErrorAsync(context, MissingUsage, clientToken);
+                return;
+            }
+
+            if (JsonNode.Parse(frame) is not JsonObject payload)
+            {
+                await WriteErrorAsync(context, UpstreamUnavailable, clientToken);
+                return;
+            }
+
+            CaptureUsage(payload, request, completion);
+            if (payload["error"] is not null)
+            {
+                await WriteErrorAsync(context, UpstreamUnavailable, clientToken);
+                return;
+            }
+            if (!request.IncludeUsage)
+            {
+                if (payload.Remove("usage") && payload["choices"] is JsonArray { Count: 0 })
+                    continue;
+            }
+
+            await WriteEventAsync(context, payload.ToJsonString(), clientToken);
+        }
+
+        await WriteErrorAsync(context, UpstreamUnavailable, clientToken);
+    }
+
+    private static void CaptureUsage(JsonObject payload, GatewayRequest request, RequestCompletion completion)
+    {
+        if (payload["id"] is JsonValue id && id.TryGetValue<string>(out var value) && value is { Length: > 0 and <= 200 })
+            completion.UpstreamId = value;
+        if (payload["usage"] is JsonObject usage)
+        {
+            var input = Count(usage["prompt_tokens"]);
+            var output = request.Operation == GatewayOperation.Embeddings ? 0 : Count(usage["completion_tokens"]);
+            var cost = usage["cost"] is JsonValue costValue && costValue.TryGetValue<decimal>(out var total) && total >= 0m
+                ? (decimal?)total : null;
+            if (input is { } inputTokens && output is { } outputTokens)
+                completion.Usage = new(inputTokens, outputTokens, cost);
+            usage.Remove("cost");
+            usage.Remove("cost_details");
+        }
+
+        if (payload.ContainsKey("model"))
+            payload["model"] = request.Model.Id;
+        payload.Remove("provider");
+        payload.Remove("openrouter_metadata");
+    }
+
+    private static long? Count(JsonNode? value) =>
+        value is JsonValue number && number.TryGetValue<long>(out var count) && count >= 0 ? count : null;
+
+    private async Task<bool> SettleAsync(GatewayRequest request, RequestCompletion completion)
+    {
+        if (!request.CanSettle(completion.Usage))
+            return false;
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var usage = completion.Usage!;
+        await wallet.FinishAsync(completion.Id, "settled", request.Price(usage.InputTokens, usage.OutputTokens),
+            usage, completion.UpstreamId, timeout.Token);
+        completion.Settled = true;
+        return true;
+    }
+
+    private static GatewayError ProviderError(int status) => status switch
+    {
+        400 or 413 or 422 => new(400, "The model rejected this request.", "invalid_request"),
+        429 => new(429, "The model provider is rate limiting requests.", "rate_limit_exceeded"),
+        _ => UpstreamUnavailable
+    };
+
+    private static async Task WriteErrorAsync(HttpContext context, GatewayError error, CancellationToken token)
+    {
+        if (token.IsCancellationRequested) return;
+        if (context.Response.HasStarted)
+        {
+            await WriteEventAsync(context, JsonSerializer.Serialize(error.Body), token);
+            return;
+        }
+
+        context.Response.ContentType = null;
+        context.Response.Headers.Remove("X-Accel-Buffering");
+        await error.ToResult().ExecuteAsync(context);
+    }
+
+    private static async Task WriteEventAsync(HttpContext context, string data, CancellationToken token)
+    {
+        // Continue reading the provider for billing even if the client drops its stream.
+        if (token.IsCancellationRequested) return;
+        try
+        {
+            await context.Response.WriteAsync($"data: {data}\n\n", token);
+            await context.Response.Body.FlushAsync(token);
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+        }
+        catch (IOException) when (context.RequestAborted.IsCancellationRequested)
+        {
+        }
+    }
+
+    private sealed class RequestCompletion(Guid id)
+    {
+        public Guid Id { get; } = id;
+        public string State { get; set; } = "review";
+        public GatewayMetering? Usage { get; set; }
+        public string? UpstreamId { get; set; }
+        public bool Settled { get; set; }
+    }
+}

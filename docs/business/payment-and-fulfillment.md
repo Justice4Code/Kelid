@@ -3,8 +3,8 @@
 ## Checkout and exchange rates
 
 1. The customer chooses a top-up of at least $5. AIGateway generates an invoice for payment through ZarinPal with a 15-minute validity window.
-2. Use the TGJU USD/IRR rate for the checkout quote. If TGJU is unavailable, use the last valid rate multiplied by 1.10 for up to 24 hours. After that window, wait for a fresh quote before issuing new invoices.
-3. For a payment verified after the invoice expires, recalculate the USD credit using the current Nobitex USDC price. Show the recalculation notice in the customer panel.
+2. Price new quotes and invoices using the latest completed Nobitex USDC/IRR trade, valuing one USDC at one USD. Let the customer choose whether to see amounts in rials or tomans and send whole rials to ZarinPal. Wait for a recent Nobitex trade when the price is unavailable.
+3. Use the saved invoice quote for timely payments. For a payment verified at or after expiration, recalculate the USD credit using the current Nobitex USDC price and show the recalculation notice in the customer panel.
 4. Record the quote used, its timestamp, the quoted and received payment amounts, and the USD credit issued. Keep IRR and displayed currency units explicit.
 
 ZarinPal is the customer checkout channel for the current scope. USDC and Nobitex apply to the conversion and funding workflow. Direct customer USDC checkout remains open for a future decision.

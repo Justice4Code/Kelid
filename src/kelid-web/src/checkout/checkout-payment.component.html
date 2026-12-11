@@ -1,0 +1,107 @@
+@if (session.availability() === 'ready') {
+  <div class="checkout-payment">
+    @if (session.user()) {
+      <div class="checkout-toolbar">
+        @if (balance() !== null) {
+          <div class="checkout-balance">
+            <span>{{ copy().balance }}</span>
+            <strong><bdi>{{ formatUsd(balance()!) }}</bdi></strong>
+          </div>
+        }
+        <div class="checkout-actions">
+          <button type="button" [disabled]="busy()" (click)="refresh()">{{ copy().refresh }}</button>
+          <button type="button" [disabled]="busy()" (click)="signOut()">{{ copy().signOut }}</button>
+        </div>
+      </div>
+
+      @if (canCreate()) {
+        <div class="checkout-actions">
+          <button class="checkout-primary" type="button" [disabled]="busy()" (click)="createInvoice()">
+            {{ copy().createPayment }}
+          </button>
+        </div>
+      }
+
+      @if (invoice(); as active) {
+        @let inToman = currency() === 'toman';
+        <div class="checkout-invoice" aria-live="polite">
+          <h3>{{ copy().paymentStatus }}</h3>
+          <p>{{ copy()[active.status] }}</p>
+          <dl class="model-rates">
+            <div>
+              <dt>{{ inToman ? copy().amountDueToman : copy().amountDue }}</dt>
+              <dd><bdi>{{ formatLocalAmount(inToman ? active.quote.amountToman : active.quote.amountIrr) }}</bdi></dd>
+            </div>
+            @if (active.status === 'awaitingPayment') {
+              <div>
+                <dt>{{ copy().expiresAt }}</dt>
+                <dd><time [attr.datetime]="active.quote.expiresAtUtc">{{ formatDate(active.quote.expiresAtUtc) }}</time></dd>
+              </div>
+            }
+            @if (active.paymentReference) {
+              <div>
+                <dt>{{ copy().reference }}</dt>
+                <dd><bdi>{{ active.paymentReference }}</bdi></dd>
+              </div>
+            }
+            @if (active.creditUsd !== null) {
+              <div>
+                <dt>{{ copy().credit }}</dt>
+                <dd><bdi>{{ formatUsd(active.creditUsd) }}</bdi></dd>
+              </div>
+            }
+            @if (active.recalculationPrice; as rate) {
+              <div>
+                <dt>{{ inToman ? copy().marketRateToman : copy().marketRate }}</dt>
+                <dd><bdi>{{ formatLocalAmount(inToman ? rate.tomanPerUsdc : rate.irrPerUsdc) }}</bdi></dd>
+              </div>
+            }
+          </dl>
+          @if (active.recalculationPrice) {
+            <p class="top-up-message">{{ copy().recalculation }}</p>
+          }
+          <div class="checkout-actions">
+            @if (paymentUrl(); as url) {
+              <a class="checkout-primary" [href]="url" rel="noreferrer" (click)="openPayment($event, active)">
+                {{ copy().submitPayment }}
+              </a>
+            }
+            @if (active.status === 'awaitingPayment' || active.status === 'expired' || active.status === 'pendingExchangeRate') {
+              <button type="button" [disabled]="busy()" (click)="checkPayment()">{{ copy().checkPayment }}</button>
+            }
+          </div>
+        </div>
+      }
+
+      @if (recent().length > 0) {
+        <section class="checkout-history" aria-labelledby="checkout-history-heading">
+          <h3 id="checkout-history-heading">{{ copy().recent }}</h3>
+          <ul>
+            @for (item of recent(); track item.id) {
+              <li>
+                <button type="button" [attr.aria-pressed]="item.id === invoice()?.id" [disabled]="busy()"
+                  (click)="select(item)">
+                  <span><bdi>{{ formatUsd(item.quote.amountUsd) }}</bdi> · {{ copy()[item.status] }}</span>
+                  <time [attr.datetime]="item.quote.quotedAtUtc">{{ formatDate(item.quote.quotedAtUtc) }}</time>
+                </button>
+              </li>
+            }
+          </ul>
+          @if (hasMore()) {
+            <button type="button" [disabled]="busy()" (click)="loadMore()">{{ copy().more }}</button>
+          }
+        </section>
+      }
+    } @else {
+      <button class="checkout-primary" type="button" [disabled]="busy()" (click)="signIn()">{{ copy().signIn }}</button>
+    }
+    @if (busy()) {
+      <p class="top-up-message" role="status">{{ copy().operationPending }}</p>
+    }
+    @if (notice(); as message) {
+      <p class="top-up-message" role="alert">{{ copy()[message] }}</p>
+    }
+  </div>
+} @else if (session.availability() === 'unavailable') {
+  <p class="top-up-message" role="alert">{{ copy().requestFailed }}</p>
+}

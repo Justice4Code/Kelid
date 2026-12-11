@@ -1,0 +1,95 @@
+@if (summary(); as totals) {
+  <section class="checkout-operations" id="checkout-operations" aria-labelledby="checkout-operations-heading">
+    <div class="checkout-toolbar">
+      <h2 id="checkout-operations-heading">{{ text().title }}</h2>
+      <button type="button" [disabled]="busy()" (click)="refresh()">{{ text().refresh }}</button>
+    </div>
+
+    <dl class="operations-totals">
+      <div><dt>{{ text().received }}</dt><dd><bdi>{{ integer(totals.receivedIrr) }}</bdi></dd></div>
+      <div><dt>{{ text().posted }}</dt><dd><bdi>{{ usd(totals.postedCreditUsd) }}</bdi></dd></div>
+      <div><dt>{{ text().funded }}</dt><dd><bdi>{{ usd(totals.netFundingUsd) }}</bdi></dd></div>
+      <div><dt>{{ text().verified }}</dt><dd><bdi>{{ integer(totals.verifiedTopUps) }}</bdi></dd></div>
+      <div><dt>{{ text().pending }}</dt><dd><bdi>{{ integer(totals.pendingTopUps) }}</bdi></dd></div>
+      <div><dt>{{ text().awaitingRate }}</dt><dd><bdi>{{ integer(totals.pendingExchangeRate) }}</bdi></dd></div>
+      <div><dt>{{ text().fulfilled }}</dt><dd><bdi>{{ integer(totals.fulfilledTopUps) }}</bdi></dd></div>
+    </dl>
+
+    @if (busy()) {
+      <p role="status">{{ text().working }}</p>
+    }
+    @if (confirmed()) {
+      <p role="status">{{ text().fundingConfirmed }}</p>
+    }
+    @if (error(); as message) {
+      <p role="alert">{{ text()[message] }}</p>
+    }
+
+    <h3>{{ text().queue }}</h3>
+    @if (pending().length) {
+      <ul class="operations-items">
+        @for (invoice of pending(); track invoice.id) {
+          <li>
+            <div class="operations-item-body">
+              <p><strong>{{ text().reference }}</strong> <bdi>{{ invoice.paymentReference }}</bdi></p>
+              <p>{{ checkoutText()[invoice.status] }}</p>
+              @if (invoice.verifiedAtUtc; as verified) {
+                <p>{{ text().verifiedAt }} <time [attr.datetime]="verified">{{ date(verified) }}</time></p>
+              }
+              @if (invoice.creditUsd !== null) {
+                <p>{{ text().credit }} <bdi>{{ usd(invoice.creditUsd) }}</bdi></p>
+              }
+            </div>
+            <form class="operations-funding" (submit)="confirm($event, invoice)">
+              <label>
+                {{ text().netFunding }}
+                <input #funding type="text" inputmode="decimal" maxlength="24"
+                  [value]="amounts()[invoice.id] ?? ''" (input)="edit(invoice.id, funding.value)"
+                  [attr.aria-describedby]="'funding-hint-' + invoice.id" [disabled]="busy()">
+              </label>
+              <p [id]="'funding-hint-' + invoice.id">{{ text().fundingHint }}</p>
+              <button class="checkout-primary" type="submit" [disabled]="busy()">{{ text().confirm }}</button>
+            </form>
+          </li>
+        }
+      </ul>
+      @if (hasMorePending()) {
+        <button type="button" [disabled]="busy()" (click)="loadMorePending()">{{ text().morePending }}</button>
+      }
+    } @else if (!busy()) {
+      <p>{{ text().noPending }}</p>
+    }
+
+    <h3>{{ text().completed }}</h3>
+    @if (completed().length) {
+      <ul class="operations-items">
+        @for (invoice of completed(); track invoice.id) {
+          <li>
+            <div class="operations-item-body">
+              <p><strong>{{ text().reference }}</strong> <bdi>{{ invoice.paymentReference }}</bdi></p>
+              <p>{{ text().received }} <bdi>{{ integer(invoice.receivedIrr) }}</bdi></p>
+              <p>{{ text().credit }} <bdi>{{ usd(invoice.creditUsd) }}</bdi></p>
+            </div>
+            <div class="operations-item-body">
+              <p>{{ text().funded }} <bdi>{{ usd(invoice.funding.netFundingUsd) }}</bdi></p>
+              <p>{{ text().creditedAt }} <time [attr.datetime]="invoice.funding.confirmedAtUtc">{{ date(invoice.funding.confirmedAtUtc) }}</time></p>
+              @if (invoice.funding.fundingSource === 'openrouter') {
+                <p>{{ text().automaticFunding }}</p>
+                @if (invoice.funding.upstreamAvailableUsd !== null) {
+                  <p>{{ text().availableAtConfirmation }} <bdi>{{ usd(invoice.funding.upstreamAvailableUsd) }}</bdi></p>
+                }
+              } @else {
+                <p>{{ text().operator }} <bdi>{{ invoice.funding.confirmedBy }}</bdi></p>
+              }
+            </div>
+          </li>
+        }
+      </ul>
+      @if (hasMoreCompleted()) {
+        <button type="button" [disabled]="busy()" (click)="loadMoreCompleted()">{{ text().moreCompleted }}</button>
+      }
+    } @else if (!busy()) {
+      <p>{{ text().noCompleted }}</p>
+    }
+  </section>
+}

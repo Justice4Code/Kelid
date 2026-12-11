@@ -1,0 +1,52 @@
+<section class="top-up" id="top-up" aria-labelledby="top-up-heading">
+  <h2 id="top-up-heading">{{ copy().title }}</h2>
+  <p class="top-up-description">{{ copy().description }}</p>
+
+  @let quoteState = state();
+  @let inToman = currency() === 'toman';
+  <form class="top-up-form" (submit)="submit($event)">
+    <label>
+      {{ copy().amount }}
+      <input #amountInput type="text" inputmode="decimal" dir="auto" maxlength="24"
+        [value]="amount()" (input)="editAmount(amountInput.value)"
+        [attr.aria-invalid]="quoteState.status === 'error' && quoteState.message === 'invalid' ? 'true' : null">
+    </label>
+    <label class="top-up-currency">
+      {{ copy().currency }}
+      <select #currencySelect [value]="currency()" (change)="chooseCurrency(currencySelect.value)">
+        <option value="irr">{{ copy().irr }}</option>
+        <option value="toman">{{ copy().toman }}</option>
+      </select>
+    </label>
+    <button type="submit" [disabled]="quoteState.status === 'loading'">{{ copy().submit }}</button>
+  </form>
+
+  @if (quoteState.status === 'error') {
+    <p class="top-up-message" role="alert">{{ copy()[quoteState.message] }}</p>
+  } @else if (quoteState.status === 'loading') {
+    <p class="top-up-message" role="status">{{ copy().loading }}</p>
+  } @else if (quoteState.status === 'ready') {
+    @let quote = quoteState.quote;
+    <div class="top-up-result" aria-live="polite">
+      <dl class="model-rates">
+        <div>
+          <dt>{{ copy().walletAmount }}</dt>
+          <dd><bdi>{{ formatUsd(quote.amountUsd) }}</bdi></dd>
+        </div>
+        <div>
+          <dt>{{ inToman ? copy().amountToman : copy().amountIrr }}</dt>
+          <dd><bdi>{{ formatLocalAmount(inToman ? quote.amountToman : quote.amountIrr) }}</bdi></dd>
+        </div>
+        <div>
+          <dt>{{ inToman ? copy().tomanRate : copy().rate }}</dt>
+          <dd><bdi>{{ formatLocalAmount(inToman ? quote.tomanPerUsd : quote.irrPerUsd) }}</bdi></dd>
+        </div>
+        <div>
+          <dt>{{ copy().expiresAt }}</dt>
+          <dd><time [attr.datetime]="quote.expiresAtUtc">{{ formatExpiration(quote.expiresAtUtc) }}</time></dd>
+        </div>
+      </dl>
+    </div>
+  }
+  <kelid-checkout-payment [language]="language()" [amountUsd]="quotedAmount()" [currency]="currency()" />
+</section>
