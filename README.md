@@ -247,6 +247,13 @@ review. After confirming the generation, an operator can settle with
 
 ## Rerank search results
 
+Run `dotnet test tests/Kelid.Api.Tests` from the repository root to check
+rerank input limits and response validation without a database or API key.
+To include the wallet integration test, set `KELID_TEST_POSTGRES` to an
+Npgsql connection string for a disposable PostgreSQL database before running
+the same command. The test creates and drops its own schema and skips when
+the variable is unset.
+
 Send `POST /v1/rerank` with a Kelid API key, a catalog `model` ID, a
 `query`, and up to 32 text `documents`. Keep the query within 2,048
 characters and the combined text within 16,000. Use `top_n` to limit the
